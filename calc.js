@@ -25,7 +25,14 @@ function Sums(D){const S=Object.entries(D.shifts).filter(([,s])=>s.rows?.length)
 // what the reports say about a service that is not in here yet
 function said(D,id,after){const o=[],ok=t=>/\bservice\b/i.test(t)&&/\b(done|finished|completed|klaar|gedoen)\b/i.test(t)&&!/fire|service brake|to be done|not done|spot check/i.test(t);for(const[i,s]of Object.entries(D.shifts))if(i.slice(0,10)>after)for(const l of String(s.priv?.notes?.[id]||'').split('\n'))if(ok(l))o.push({d:i.slice(0,10),t:l.trim()});for(const x of Object.values(D.downs))if(x.machine===id&&x.start.slice(0,10)>after){const t=[x.what,x.work].filter(Boolean).join('. ');if(ok(t)&&/^service|service done/i.test(t))o.push({d:(x.end||x.start).slice(0,10),t})}return o.sort((a,b)=>a.d<b.d?1:-1)[0]||null}
 
-// one day for each service: as close to its mark as possible, inside the 50 hours, and not two machines of one department on a day if there is another day
-function schedule(P){const T=today(),busy={},key=(p,d)=>p.m.dept+d,o=[];const L=P.filter(p=>p.st!=='off'&&(p.bk||p.est));for(const p of L)if(p.bk&&p.bk>=T){busy[key(p,p.bk)]=1;o.push({p,d:p.bk,b:1})}
- for(const p of L.filter(p=>!(p.bk&&p.bk>=T)).sort((a,b)=>(a.z||'')<(b.z||'')?-1:1)){if(p.st==='late'){o.push({p,d:T,late:1});continue}const W=[];for(let d=p.a<T?T:p.a;d<=p.z&&W.length<40;d=add(d,1))W.push(d);W.sort((x,y)=>Math.abs(gap(p.est,x))-Math.abs(gap(p.est,y))||(x<y?-1:1));const d=W.find(d=>!busy[key(p,d)])||W[0]||p.est;busy[key(p,d)]=1;o.push({p,d})}
+// public holidays in South Africa. A holiday on a Sunday moves to the Monday
+const easter=y=>{const a=y%19,b=y/100|0,c=y%100,d=b>>2,e=b%4,f=(b+8)/25|0,g=(b-f+1)/3|0,h=(19*a+b-d-g+15)%30,i=c>>2,k=c%4,l=(32+2*e+2*i-h-k)%7,m=(a+11*h+22*l)/451|0,n=h+l-7*m+114;return y+'-'+pad(n/31|0)+'-'+pad(n%31+1)},dow=d=>new Date(d+'T12:00').getDay();
+const HOL={},hols=y=>HOL[y]??=(()=>{const e=easter(y),f=['01-01','03-21','04-27','05-01','06-16','08-09','09-24','12-16','12-25','12-26'].map(x=>y+'-'+x),o=new Set([...f,add(e,-2),add(e,1)]);for(const x of f)if(dow(x)===0)o.add(add(x,1));return o})(),hol=d=>hols(+d.slice(0,4)).has(d);
+// the best day for each service. No Sundays or public holidays if there is another day, a weekday before a Saturday, as close to the mark as possible and
+// rather before it than after it, not on the very last day, and not two machines of one department on a day. It is never today, because it still has to be booked
+function schedule(P){const T=today(),T1=add(T,1),busy={},key=(p,d)=>p.m.dept+d,o=[],L=P.filter(p=>p.st!=='off'&&(p.bk||p.est));for(const p of L)if(p.bk&&p.bk>=T){busy[key(p,p.bk)]=1;o.push({p,d:p.bk,b:1})}
+ const rest=L.filter(p=>!(p.bk&&p.bk>=T)).sort((a,b)=>a.st==='late'!==(b.st==='late')?a.st==='late'?-1:1:a.st==='late'?a.left-b.left:a.z<b.z?-1:1);
+ for(const p of rest){const late=p.st==='late',W=[],from=late||p.a<T1?T1:p.a,to=late?add(T1,14):p.z<from?from:p.z;for(let d=from;d<=to&&W.length<60;d=add(d,1))W.push(d);
+  const cost=d=>{const w=dow(d),g=late?gap(T1,d):gap(p.est<T1?T1:p.est,d);return(w===0?40:0)+(hol(d)?40:0)+(w===6?1.5:0)+(busy[key(p,d)]?15:0)+(g<0?-g:g*1.5)+(!late&&d===p.z&&W.length>1?1:0)};
+  const d=W.reduce((a,d)=>cost(d)<cost(a)-1e-9?d:a,W[0]);busy[key(p,d)]=1;o.push({p,d,late:late?1:undefined})}
  return o.sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:a.p.left-b.p.left)}
