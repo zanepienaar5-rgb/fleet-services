@@ -55,11 +55,12 @@ declare p mlog.push;q bigint;begin perform mlog.push_look(t);
 create or replace function mlog.sv_due(t uuid) returns table(m text,nm text,cur int,nx int,ty int,lft int,lvl text,bk text) language sql stable set search_path=&#x27;&#x27; as $$
  with a as(select d.id,d.data-&gt;&gt;&#x27;name&#x27; nm,v.data sv,coalesce(nullif(v.data-&gt;&gt;&#x27;iv&#x27;,&#x27;&#x27;)::int,500) iv,
    (select l-&gt;&gt;&#x27;h&#x27; from jsonb_array_elements(coalesce(nullif(v.data-&gt;&#x27;log&#x27;,&#x27;null&#x27;),&#x27;[]&#x27;)) l order by l-&gt;&gt;&#x27;d&#x27; desc limit 1) lh,
+   (select nullif(l-&gt;&gt;&#x27;a&#x27;,&#x27;&#x27;) from jsonb_array_elements(coalesce(nullif(v.data-&gt;&#x27;log&#x27;,&#x27;null&#x27;),&#x27;[]&#x27;)) l order by l-&gt;&gt;&#x27;d&#x27; desc limit 1) la,
    (select (r-&gt;&gt;&#x27;c&#x27;)::numeric::int from mlog.docs s,jsonb_array_elements(case jsonb_typeof(s.data-&gt;&#x27;rows&#x27;) when &#x27;array&#x27; then s.data-&gt;&#x27;rows&#x27; else &#x27;[]&#x27; end) r where s.team=t and s.kind=&#x27;shifts&#x27; and s.data is not null and r-&gt;&gt;&#x27;m&#x27;=d.id order by s.id desc limit 1) cur
   from mlog.docs d left join mlog.docs v on v.team=t and v.kind=&#x27;meta&#x27; and v.id=&#x27;sv-&#x27;||d.id and v.data is not null
   where d.team=t and d.kind=&#x27;machines&#x27; and d.data is not null and coalesce(d.data-&gt;&gt;&#x27;off&#x27;,&#x27;&#x27;) in(&#x27;&#x27;,&#x27;false&#x27;,&#x27;0&#x27;)),
- b as(select a.*,case when lh is null then ceil(greatest(cur,1)::numeric/iv)*iv else floor((lh::numeric+iv*1.25)/iv)*iv end n0 from a where cur is not null),
- c as(select b.*,coalesce(nullif(sv-&gt;&#x27;nx&#x27;-&gt;&gt;&#x27;h&#x27;,&#x27;&#x27;)::numeric,case when lh is not null and n0&lt;=lh::numeric then n0+iv else n0 end)::int n1 from b)
+ b as(select a.*,case when la is not null then la::numeric+iv when lh is null then ceil(greatest(cur,1)::numeric/iv)*iv else floor((lh::numeric+iv*1.25)/iv)*iv end n0 from a where cur is not null),
+ c as(select b.*,coalesce(nullif(sv-&gt;&#x27;nx&#x27;-&gt;&gt;&#x27;h&#x27;,&#x27;&#x27;)::numeric,case when la is null and lh is not null and n0&lt;=lh::numeric then n0+iv else n0 end)::int n1 from b)
  select id,nm,cur,n1,coalesce(nullif(sv-&gt;&#x27;nx&#x27;-&gt;&gt;&#x27;t&#x27;,&#x27;&#x27;)::int,case when n1%4000=0 then 4000 when n1%2000=0 then 2000 when n1%1000=0 then 1000 else 500 end),n1-cur,
   case when n1-cur&lt;-50 then &#x27;late&#x27; when n1-cur&lt;=50 then &#x27;now&#x27; when n1-cur&lt;=100 then &#x27;book&#x27; end,sv-&gt;&#x27;book&#x27;-&gt;&gt;&#x27;d&#x27; from c $$;
 create or replace function mlog.sv_mark(t uuid,quiet boolean) returns int language plpgsql volatile set search_path=&#x27;&#x27; as $$
