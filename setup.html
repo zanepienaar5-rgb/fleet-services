@@ -1,0 +1,112 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Switch on the notifications</title><style>body{font:18px/1.5 system-ui,sans-serif;margin:0;padding:28px 20px;background:#0b0b0d;color:#f4f4f6}h1{font-size:26px;line-height:1.2;margin:0 0 20px}ol{padding-left:24px;display:grid;gap:18px;margin:0 0 24px}button,a.b{font:700 20px system-ui;width:100%;box-sizing:border-box;padding:18px;border:0;border-radius:30px;background:#c4121f;color:#fff;display:block;text-align:center;text-decoration:none;margin-top:10px}a.b{background:none;border:1px solid #fff}textarea{width:100%;height:110px;box-sizing:border-box;font:12px monospace;background:#19191d;color:#bdbec5}</style></head><body><h1>Switch on the notifications</h1><ol><li>Copy the setup.<button id="b">Copy the setup</button><span id="m" role="status"></span></li><li>Open Supabase and sign in.<a class="b" href="https://supabase.com/dashboard/project/iuzpkarfqlkxypwqapkr/sql/new" target="_blank" rel="noopener">Open Supabase</a></li><li>Tap in the big empty box, hold, and tap Paste.</li><li>Tap Run. If it asks to confirm, tap Run this query. It is right when it says READY.</li></ol><textarea id="t" readonly aria-label="Setup text">-- 28/12/2026: messages on the phone when a service comes near (Fleet Services). Safe to run more than once. Nothing on the board changes.
+create extension if not exists pg_net;
+begin;
+create table if not exists mlog.push_key(one boolean primary key default true check(one),d numeric not null,pub text not null);
+create table if not exists mlog.push_pass(aud text primary key,jwt text not null,till timestamptz not null);
+create table if not exists mlog.push(ep text primary key,team uuid not null references mlog.teams on delete cascade,member uuid not null references mlog.members on delete cascade,seen bigint not null default 0,req bigint,st int,err text,at timestamptz not null default now());
+create table if not exists mlog.push_msg(id bigint generated always as identity primary key,team uuid not null references mlog.teams on delete cascade,member uuid references mlog.members on delete cascade,k text not null,m text,title text not null,body text not null,at timestamptz not null default now(),unique(team,k));
+alter table mlog.push_key enable row level security;alter table mlog.push_pass enable row level security;alter table mlog.push enable row level security;alter table mlog.push_msg enable row level security;
+-- the signature that the phone companies ask for (ES256)
+create or replace function mlog.n_of(b bytea) returns numeric language plpgsql immutable set search_path=&#x27;&#x27; as $$
+declare r numeric:=0;i int;begin for i in 0..length(b)-1 loop r:=r*256+get_byte(b,i);end loop;return r;end $$;
+create or replace function mlog.b_of(n numeric) returns bytea language plpgsql immutable set search_path=&#x27;&#x27; as $$
+declare h text:=&#x27;&#x27;;x numeric:=n;i int;begin for i in 1..8 loop h:=lpad(to_hex((x%4294967296)::bigint),8,&#x27;0&#x27;)||h;x:=div(x,4294967296);end loop;return decode(h,&#x27;hex&#x27;);end $$;
+create or replace function mlog.b64(b bytea) returns text language sql immutable set search_path=&#x27;&#x27; as $$ select translate(encode(b,&#x27;base64&#x27;),E&#x27;+/=\n&#x27;,&#x27;-_&#x27;) $$;
+create or replace function mlog.inv(a numeric,m numeric) returns numeric language plpgsql immutable set search_path=&#x27;&#x27; as $$
+declare r0 numeric:=m;r1 numeric:=a%m;t0 numeric:=0;t1 numeric:=1;q numeric;x numeric;begin
+ while r1&lt;&gt;0 loop q:=div(r0,r1);x:=r0-q*r1;r0:=r1;r1:=x;x:=t0-q*t1;t0:=t1;t1:=x;end loop;return ((t0%m)+m)%m;end $$;
+create or replace function mlog.p256(k numeric) returns numeric[] language plpgsql immutable set search_path=&#x27;&#x27; as $$
+declare p constant numeric:=115792089210356248762697446949407573530086143415290314195533631308867097853951;
+ gx constant numeric:=48439561293906451759052585252797914202762949526041747995844080717082404635286;gy constant numeric:=36134250956749795798585127919587881956611106672985015071877198253568414405109;
+ x numeric:=0;y numeric:=0;z numeric:=0;on_ boolean:=false;b bytea:=mlog.b_of(k);i int;d numeric;g numeric;c numeric;a numeric;q numeric;h numeric;r numeric;h2 numeric;h3 numeric;v numeric;w numeric;begin
+ for i in 0..255 loop
+  if on_ then d:=z*z%p;g:=y*y%p;c:=x*g%p;a:=3*(x-d)*(x+d)%p;q:=(a*a-8*c)%p;w:=((y+z)*(y+z)-g-d)%p;y:=(a*(4*c-q)-8*g*g)%p;x:=q;z:=w;end if;
+  if (get_byte(b,i/8)&gt;&gt;(7-i%8))&amp;1=1 then
+   if not on_ then x:=gx;y:=gy;z:=1;on_:=true;
+   else d:=z*z%p;h:=(gx*d-x)%p;r:=(gy*z%p*d-y)%p;h2:=h*h%p;h3:=h*h2%p;v:=x*h2%p;q:=(r*r-h3-2*v)%p;y:=(r*(v-q)-y*h3)%p;x:=q;z:=z*h%p;end if;
+  end if;
+ end loop;
+ a:=mlog.inv(((z%p)+p)%p,p);d:=a*a%p;return array[((x*d%p)+p)%p,((y*d%p*a%p)+p)%p];end $$;
+create or replace function mlog.es256(m text,d numeric) returns text language plpgsql volatile set search_path=&#x27;&#x27; as $$
+declare n constant numeric:=115792089210356248762697446949407573529996955224135760342422259061068512044369;k numeric;r numeric;s numeric;begin
+ loop k:=mlog.n_of(sha256(convert_to(gen_random_uuid()::text||gen_random_uuid()::text||gen_random_uuid()::text||d::text||m,&#x27;UTF8&#x27;)))%n;continue when k=0;
+  r:=(mlog.p256(k))[1]%n;continue when r=0;s:=mlog.inv(k,n)*((mlog.n_of(sha256(convert_to(m,&#x27;UTF8&#x27;)))+r*d)%n)%n;exit when s&lt;&gt;0;end loop;
+ return mlog.b64(mlog.b_of(r)||mlog.b_of(s));end $$;
+do $$declare k numeric;q numeric[];begin if not exists(select 1 from mlog.push_key) then
+ k:=mlog.n_of(sha256(convert_to(gen_random_uuid()::text||gen_random_uuid()::text||gen_random_uuid()::text||clock_timestamp()::text,&#x27;UTF8&#x27;)))%115792089210356248762697446949407573529996955224135760342422259061068512044368+1;
+ q:=mlog.p256(k);insert into mlog.push_key(d,pub) values(k,mlog.b64(&#x27;\x04&#x27;::bytea||mlog.b_of(q[1])||mlog.b_of(q[2])));end if;end $$;
+create or replace function mlog.push_auth(ep text) returns text language plpgsql volatile set search_path=&#x27;&#x27; as $$
+declare a text:=substring(ep from &#x27;^https?://[^/]+&#x27;);j text;y mlog.push_key;h text;begin
+ select * into y from mlog.push_key;select jwt into j from mlog.push_pass where aud=a and till&gt;now()+interval &#x27;1 hour&#x27;;
+ if j is null then h:=mlog.b64(convert_to(&#x27;{&quot;typ&quot;:&quot;JWT&quot;,&quot;alg&quot;:&quot;ES256&quot;}&#x27;,&#x27;UTF8&#x27;))||&#x27;.&#x27;||mlog.b64(convert_to(json_build_object(&#x27;aud&#x27;,a,&#x27;exp&#x27;,extract(epoch from now()+interval &#x27;12 hours&#x27;)::bigint,&#x27;sub&#x27;,&#x27;https://zanepienaar5-rgb.github.io/fleet-services/&#x27;)::text,&#x27;UTF8&#x27;));
+  j:=h||&#x27;.&#x27;||mlog.es256(h,y.d);insert into mlog.push_pass values(a,j,now()+interval &#x27;12 hours&#x27;) on conflict(aud) do update set jwt=excluded.jwt,till=excluded.till;end if;
+ return &#x27;vapid t=&#x27;||j||&#x27;, k=&#x27;||y.pub;end $$;
+-- wakes the phones. The words are fetched by the phone itself, so nothing about the mine goes through the phone companies
+create or replace function mlog.push_look(t uuid) returns void language plpgsql volatile set search_path=&#x27;&#x27; as $$
+begin
+ update mlog.push p set st=r.status_code,err=left(coalesce(r.error_msg,case when r.status_code&gt;=300 then r.content end),200),req=null from net._http_response r where p.team=t and p.req=r.id;
+ delete from mlog.push where team=t and st in(404,410);end $$;
+create or replace function mlog.push_go(t uuid,who uuid default null) returns void language plpgsql volatile set search_path=&#x27;&#x27; as $$
+declare p mlog.push;q bigint;begin perform mlog.push_look(t);
+ for p in select * from mlog.push x where x.team=t and (who is null or x.member=who) loop
+  q:=net.http_post(url:=p.ep,body:=null,headers:=jsonb_build_object(&#x27;Content-Type&#x27;,&#x27;application/json&#x27;,&#x27;TTL&#x27;,&#x27;86400&#x27;,&#x27;Urgency&#x27;,&#x27;high&#x27;,&#x27;Authorization&#x27;,mlog.push_auth(p.ep)),timeout_milliseconds:=15000);
+  update mlog.push set req=q,st=null,err=null where ep=p.ep;end loop;end $$;
+-- where every machine stands: the same sums as in the app
+create or replace function mlog.sv_due(t uuid) returns table(m text,nm text,cur int,nx int,ty int,lft int,lvl text,bk text) language sql stable set search_path=&#x27;&#x27; as $$
+ with a as(select d.id,d.data-&gt;&gt;&#x27;name&#x27; nm,v.data sv,coalesce(nullif(v.data-&gt;&gt;&#x27;iv&#x27;,&#x27;&#x27;)::int,500) iv,
+   (select l-&gt;&gt;&#x27;h&#x27; from jsonb_array_elements(coalesce(nullif(v.data-&gt;&#x27;log&#x27;,&#x27;null&#x27;),&#x27;[]&#x27;)) l order by l-&gt;&gt;&#x27;d&#x27; desc limit 1) lh,
+   (select (r-&gt;&gt;&#x27;c&#x27;)::numeric::int from mlog.docs s,jsonb_array_elements(case jsonb_typeof(s.data-&gt;&#x27;rows&#x27;) when &#x27;array&#x27; then s.data-&gt;&#x27;rows&#x27; else &#x27;[]&#x27; end) r where s.team=t and s.kind=&#x27;shifts&#x27; and s.data is not null and r-&gt;&gt;&#x27;m&#x27;=d.id order by s.id desc limit 1) cur
+  from mlog.docs d left join mlog.docs v on v.team=t and v.kind=&#x27;meta&#x27; and v.id=&#x27;sv-&#x27;||d.id and v.data is not null
+  where d.team=t and d.kind=&#x27;machines&#x27; and d.data is not null and coalesce(d.data-&gt;&gt;&#x27;off&#x27;,&#x27;&#x27;) in(&#x27;&#x27;,&#x27;false&#x27;,&#x27;0&#x27;)),
+ b as(select a.*,case when lh is null then ceil(greatest(cur,1)::numeric/iv)*iv else floor((lh::numeric+iv*1.25)/iv)*iv end n0 from a where cur is not null),
+ c as(select b.*,coalesce(nullif(sv-&gt;&#x27;nx&#x27;-&gt;&gt;&#x27;h&#x27;,&#x27;&#x27;)::numeric,case when lh is not null and n0&lt;=lh::numeric then n0+iv else n0 end)::int n1 from b)
+ select id,nm,cur,n1,coalesce(nullif(sv-&gt;&#x27;nx&#x27;-&gt;&gt;&#x27;t&#x27;,&#x27;&#x27;)::int,case when n1%4000=0 then 4000 when n1%2000=0 then 2000 when n1%1000=0 then 1000 else 500 end),n1-cur,
+  case when n1-cur&lt;-50 then &#x27;late&#x27; when n1-cur&lt;=50 then &#x27;now&#x27; when n1-cur&lt;=100 then &#x27;book&#x27; end,sv-&gt;&#x27;book&#x27;-&gt;&gt;&#x27;d&#x27; from c $$;
+create or replace function mlog.sv_mark(t uuid,quiet boolean) returns int language plpgsql volatile set search_path=&#x27;&#x27; as $$
+declare n int;b text;begin
+ with x as(select *,case when bk&gt;=to_char(now() at time zone &#x27;Africa/Johannesburg&#x27;,&#x27;YYYY-MM-DD&#x27;) then &#x27;Booked for &#x27;||to_char(bk::date,&#x27;DD/MM/YYYY&#x27;)||&#x27;.&#x27; end bb from mlog.sv_due(t) where lvl is not null),
+ i as(insert into mlog.push_msg(team,k,m,title,body) select t,m||&#x27;-&#x27;||nx||&#x27;-&#x27;||lvl,m,
+  nm||case lvl when &#x27;book&#x27; then &#x27;: &#x27;||lft||&#x27; hours left&#x27; when &#x27;now&#x27; then &#x27;: service now&#x27; else &#x27;: past the 50 hours&#x27; end,
+  &#x27;It stands on &#x27;||cur||&#x27;. &#x27;||ty||&#x27; hour service at &#x27;||nx||&#x27;. &#x27;||coalesce(bb,case lvl when &#x27;book&#x27; then &#x27;Book it now.&#x27; when &#x27;now&#x27; then &#x27;Not booked yet.&#x27; else &#x27;It must go for service.&#x27; end)
+  from x where not(lvl=&#x27;book&#x27; and bb is not null) on conflict(team,k) do nothing returning 1) select count(*) into n from i;
+ if quiet then update mlog.push set seen=(select coalesce(max(id),0) from mlog.push_msg where team=t) where team=t;return 0;end if;
+ return n;end $$;
+-- after every save of hours. If anything goes wrong here, the hours are still saved
+create or replace function mlog.sv_after() returns trigger language plpgsql security definer set search_path=&#x27;&#x27; as $$
+begin
+ begin if mlog.sv_mark(new.team,false)&gt;0 then perform mlog.push_go(new.team);end if;exception when others then raise warning &#x27;services: %&#x27;,sqlerrm;end;
+ return null;end $$;
+drop trigger if exists sv_after on mlog.docs;
+create trigger sv_after after insert or update on mlog.docs for each row when(new.data is not null and(new.kind=&#x27;shifts&#x27; or new.kind=&#x27;meta&#x27; and new.id like &#x27;sv-%&#x27;)) execute function mlog.sv_after();
+-- what the app may ask
+create or replace function public.mh_push_key(k text) returns json language plpgsql security definer set search_path=&#x27;&#x27; as $$
+declare m mlog.members:=mlog.who(k,&#x27;look&#x27;);begin return json_build_object(&#x27;pub&#x27;,(select pub from mlog.push_key));end $$;
+create or replace function public.mh_push_on(k text,ep text) returns json language plpgsql security definer set search_path=&#x27;&#x27; as $$
+declare m mlog.members:=mlog.who(k,&#x27;look&#x27;);z bigint;begin
+ if length(coalesce(ep,&#x27;&#x27;))&gt;1000 or coalesce(ep,&#x27;&#x27;)!~&#x27;^https://(([a-z0-9-]+\.)*push\.apple\.com|fcm\.googleapis\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*notify\.windows\.com)/[!-~]+$&#x27; then raise exception &#x27;BAD_ITEM&#x27;;end if;
+ if (select count(*) from mlog.push p where p.member=m.id and p.ep&lt;&gt;mh_push_on.ep)&gt;=5 then delete from mlog.push where push.ep=(select p.ep from mlog.push p where p.member=m.id order by at limit 1);end if;
+ select coalesce(max(id),0) into z from mlog.push_msg where team=m.team;
+ insert into mlog.push(ep,team,member,seen) values(mh_push_on.ep,m.team,m.id,z) on conflict on constraint push_pkey do update set team=excluded.team,member=excluded.member,seen=excluded.seen,at=now();
+ delete from mlog.push_msg x where x.member=m.id;
+ insert into mlog.push_msg(team,member,k,title,body) values(m.team,m.id,&#x27;hello-&#x27;||m.id,&#x27;Notifications are on&#x27;,&#x27;You get a message when a machine is 100 hours away from its service.&#x27;);
+ perform mlog.push_go(m.team,m.id);return json_build_object(&#x27;ok&#x27;,true);end $$;
+create or replace function public.mh_push_off(k text,ep text) returns json language plpgsql security definer set search_path=&#x27;&#x27; as $$
+declare m mlog.members:=mlog.who(k,&#x27;look&#x27;);begin delete from mlog.push p where p.ep=mh_push_off.ep and p.member=m.id;return json_build_object(&#x27;ok&#x27;,true);end $$;
+create or replace function public.mh_push_state(k text,ep text) returns json language plpgsql security definer set search_path=&#x27;&#x27; as $$
+declare m mlog.members:=mlog.who(k,&#x27;look&#x27;);begin perform mlog.push_look(m.team);
+ return coalesce((select json_build_object(&#x27;on&#x27;,true,&#x27;wait&#x27;,p.req is not null,&#x27;st&#x27;,p.st,&#x27;err&#x27;,p.err) from mlog.push p where p.ep=mh_push_state.ep and p.member=m.id),json_build_object(&#x27;on&#x27;,false));end $$;
+create or replace function public.mh_push_new(k text,ep text) returns json language plpgsql security definer set search_path=&#x27;&#x27; as $$
+declare m mlog.members:=mlog.who(k,&#x27;look&#x27;);s bigint;r json;begin
+ select p.seen into s from mlog.push p where p.ep=mh_push_new.ep and p.member=m.id for update;if not found then return json_build_object(&#x27;msgs&#x27;,&#x27;[]&#x27;::json);end if;
+ select coalesce(json_agg(json_build_object(&#x27;id&#x27;,x.id,&#x27;m&#x27;,x.m,&#x27;title&#x27;,x.title,&#x27;body&#x27;,x.body) order by x.id),&#x27;[]&#x27;) into r from mlog.push_msg x where x.team=m.team and x.id&gt;s and (x.member is null or x.member=m.id);
+ update mlog.push p set seen=(select coalesce(max(id),0) from mlog.push_msg where team=m.team) where p.ep=mh_push_new.ep;
+ return json_build_object(&#x27;msgs&#x27;,r,&#x27;due&#x27;,(select count(*) from mlog.sv_due(m.team) where lvl is not null));end $$;
+do $$declare f text;begin
+ foreach f in array array[&#x27;mh_push_key(text)&#x27;,&#x27;mh_push_on(text,text)&#x27;,&#x27;mh_push_off(text,text)&#x27;,&#x27;mh_push_state(text,text)&#x27;,&#x27;mh_push_new(text,text)&#x27;] loop
+  execute &#x27;revoke all on function public.&#x27;||f||&#x27; from public&#x27;;execute &#x27;grant execute on function public.&#x27;||f||&#x27; to anon&#x27;;end loop;end $$;
+-- what is due already is not sent again
+do $$declare t uuid;begin for t in select id from mlog.teams loop perform mlog.sv_mark(t,true);end loop;end $$;
+commit;
+notify pgrst,&#x27;reload schema&#x27;;
+select &#x27;READY&#x27; as fleet_services;
+</textarea><script>document.getElementById('b').onclick=async()=>{const t=document.getElementById('t'),m=document.getElementById('m');try{await navigator.clipboard.writeText(t.value);m.textContent='Copied.'}catch(e){t.focus();t.select();t.setSelectionRange(0,999999);m.textContent=document.execCommand('copy')?'Copied.':'Hold on the text below and choose Copy.'}}</script></body></html>
